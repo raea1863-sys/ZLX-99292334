@@ -415,7 +415,21 @@ local SN = (function()
 		local function attachSmoothScroll(sf, stepPx, isVisFn)
 			local state = { target = 0, active = false, hovered = false }
 			smoothTargets[sf] = state
-			sf.ScrollingEnabled = false
+			-- Native touch scrolling is more reliable on Android/iOS than a custom
+			-- drag loop competing with child TextButtons. Keep custom wheel scrolling
+			-- for desktop, but let touch devices use Roblox's native ScrollingFrame.
+			local nativeTouch = UserInputService.TouchEnabled
+			sf.Active = true
+			sf.ScrollingEnabled = nativeTouch
+			sf.ClipsDescendants = true
+			if nativeTouch then
+				return function()
+					local maxY = math.max(0, sf.AbsoluteCanvasSize.Y - sf.AbsoluteWindowSize.Y)
+					if sf.CanvasPosition.Y > maxY then
+						sf.CanvasPosition = Vector2.new(0, maxY)
+					end
+				end
+			end
 			sf.MouseEnter:Connect(function() state.hovered = true end)
 			sf.MouseLeave:Connect(function() state.hovered = false end)
 			local touchActive = false
@@ -857,6 +871,7 @@ local SN = (function()
 		-- Left Sidebar (186px, FULLY TRANSPARENT so bottom-left corner stays 100% rounded!)
 		local sideScroll = mk("ScrollingFrame", {
 			Name = "Sidebar",
+			Active = true,
 			Size = UDim2.new(0, 186, 1, 0),
 			BackgroundTransparency = 1,
 			BorderSizePixel = 0,
@@ -1090,7 +1105,14 @@ local SN = (function()
 
 			-- Switch 1-column (Portrait phone) vs 2-column (Landscape/Tablet/PC) dynamically!
 			for _, t in ipairs(allTabs) do
-				if t.applyColMode then t.applyColMode(isPortraitMode) end
+				if t.applyColMode then
+					t.applyColMode(isPortraitMode)
+					if t.syncCanvas then
+						task.defer(t.syncCanvas)
+						task.delay(0.12, t.syncCanvas)
+						task.delay(0.30, t.syncCanvas)
+					end
+				end
 			end
 		end
 
@@ -1860,9 +1882,16 @@ local SN = (function()
 				end
 			end
 			activeTab = tabObj
-			if tabObj.syncCanvas then task.defer(tabObj.syncCanvas) end
-			-- Silky Fade-In + Upward Slide Page Transition!
+			-- Make the page visible before measuring it. This is important on
+			-- Android where hidden CanvasGroups can report a zero layout size.
 			tabObj.pageCanvas.Visible = true
+			if tabObj.syncCanvas then
+				tabObj.syncCanvas()
+				task.defer(tabObj.syncCanvas)
+				task.delay(0.10, tabObj.syncCanvas)
+				task.delay(0.30, tabObj.syncCanvas)
+			end
+			-- Silky Fade-In + Upward Slide Page Transition!
 			tabObj.pageCanvas.GroupTransparency = 1
 			tabObj.pageCanvas.Position = UDim2.new(0, 0, 0, 10)
 			tw(tabObj.pageCanvas, 0.24, { GroupTransparency = 0, Position = UDim2.new(0, 0, 0, 0) }, Enum.EasingStyle.Quint)
@@ -1934,11 +1963,13 @@ local SN = (function()
 				BackgroundTransparency = 1,
 				GroupTransparency = 0,
 				Visible = false,
+				ClipsDescendants = true,
 			}, contentHost)
 
 			-- Page Container with 2-COLUMN MASONRY + SILKY SMOOTH SCROLL!
 			local page = mk("ScrollingFrame", {
 				Name = "Page_" .. name,
+				Active = true,
 				Size = UDim2.fromScale(1, 1),
 				BackgroundTransparency = 1,
 				BorderSizePixel = 0,
@@ -1991,6 +2022,8 @@ local SN = (function()
 			end
 			leftLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncPageCanvas)
 			rightLay:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(syncPageCanvas)
+			page:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() task.defer(syncPageCanvas) end)
+			pageCanvas:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() task.defer(syncPageCanvas) end)
 
 			local function applyColMode(portrait)
 				if portrait then
